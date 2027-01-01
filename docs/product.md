@@ -14,6 +14,7 @@ Repository and command name: `yapkeeper`. Tagline: "Now, where was I?"
 - Write first-party Rust using safe APIs only; enforce `forbid(unsafe_code)` in crate roots and workspace checks.
 - Discover existing Claude Code, Codex, and Pi histories, including sessions started outside Yapkeeper. Adding a provider means adding an adapter; OpenCode is planned later.
 - Search all sessions globally. Support narrowing by project, Git worktree, and folder; global search must remain available regardless of the current location.
+- Order search results by how well the title, recap and conversation match the words, then by recency.
 - Search ordinary user and assistant messages by default. Make tool calls and tool output an explicit search option.
 - Let the user preview a conversation before resuming it.
 - Exit the TUI and launch the selected provider in the same terminal, using the exact session identity and correct working directory.

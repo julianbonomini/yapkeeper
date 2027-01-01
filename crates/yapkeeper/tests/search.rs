@@ -1094,3 +1094,34 @@ fn changing_tools_hides_or_settings_finds_what_a_search_from_scratch_finds() {
     catalog.set_settings(settings).unwrap();
     histories.assert_found_as_from_scratch(&catalog, "flaky", false);
 }
+
+#[test]
+fn the_best_match_comes_before_newer_sessions() {
+    let histories = Histories::new();
+    let title = |text: &str| json!({ "type": "custom-title", "customTitle": text });
+    let at = |text: &str, day: u8| {
+        let mut record = prompt(text);
+        record["timestamp"] = json!(format!("2026-10-{day:02}T10:00:00Z"));
+        record
+    };
+    // Oldest first, and each matches better than every one after it.
+    histories.claude(A, &[at("Start", 1), title("Flaky test and fix CI")]);
+    histories.claude(B, &[at("Start and fix", 2), title("The flaky CI test")]);
+    histories.claude(
+        C,
+        &[at("That flaky test and fix ci, please", 3), title("Notes")],
+    );
+    histories.claude(
+        D,
+        &[
+            at("that ci test is flaky, fix it and rest", 4),
+            title("Other"),
+        ],
+    );
+
+    assert_eq!(histories.found("flaky test and Fix"), Vec::<String>::new());
+    assert_eq!(histories.found("flaky test and fix"), [A, B, C, D]);
+    // `that` is in neither title, and case only decides what matches.
+    assert_eq!(histories.found("that flaky test and fix ci"), [C, D]);
+    assert_eq!(histories.found("and"), [A, D, C, B]);
+}

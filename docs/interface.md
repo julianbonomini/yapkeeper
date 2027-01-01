@@ -38,6 +38,7 @@ Rules:
 - No space goes between `!` and what it negates: `!codex`, not `! codex`.
 - The query line colors filter tokens with the accent color and leaves search words plain, so the user can see how the query was read.
 - Matching is case-insensitive substring matching with smart case. Fuzzy matching was not tried. A word with an uppercase letter matches case; other words ignore case letter by letter, so the index and the check always agree.
+- While the query has search words, the best matches come first, case ignored: the title or recap holds the words together as typed; then it holds most of them, not counting common ones such as `and` or `the`; then the conversation holds them together as typed; then the rest. Equals are ordered by recency, and orphans still sort last when that setting is on. With no search words the list is by recency.
 - Tool calls, tool output and subagent transcripts are searched only after `Ctrl+T`, or with `--tools` on the command line.
 - Hidden sessions appear only with `is:hidden`.
 

@@ -211,6 +211,17 @@ impl Index {
         narrow(&self.connection, &self.said, query, candidates).map_err(|source| self.error(source))
     }
 
+    /// Which of `candidates` hold `sentence` in their title, recap or a
+    /// conversation message. Fails as `matching` does.
+    pub(crate) fn quoting(
+        &self,
+        sentence: &Word,
+        candidates: &HashSet<SessionKey>,
+    ) -> Result<HashSet<SessionKey>, DataError> {
+        self.load()?;
+        Ok(self.said.borrow().matching(sentence, candidates))
+    }
+
     /// Reads the said text into memory now, so the next `matching` without
     /// tool-level text doesn't wait for it. Fails as `matching` does.
     pub(crate) fn load(&self) -> Result<(), DataError> {

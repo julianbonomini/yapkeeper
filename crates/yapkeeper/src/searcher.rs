@@ -24,11 +24,19 @@ pub(crate) struct Searcher {
     handed: u64,
 }
 
+/// What looking up a query's words found.
+pub(crate) struct Hits {
+    /// The sessions the words matched.
+    pub(crate) keys: HashSet<SessionKey>,
+    /// Those of `keys` that hold the words together, as typed.
+    pub(crate) quoted: HashSet<SessionKey>,
+}
+
 /// The sessions a query's words matched, before its filters and defaults
 /// were applied.
 pub(crate) struct Matched {
     pub(crate) query: Query,
-    pub(crate) keys: Result<HashSet<SessionKey>, DataError>,
+    pub(crate) hits: Result<Hits, DataError>,
 }
 
 impl Searcher {
@@ -85,7 +93,10 @@ impl Searcher {
                 seq: self.asked,
                 matched: Matched {
                     query,
-                    keys: Ok((*among).clone()),
+                    hits: Ok(Hits {
+                        keys: (*among).clone(),
+                        quoted: HashSet::new(),
+                    }),
                 },
             });
         }
@@ -141,18 +152,18 @@ impl SearchStepper {
         let Some(request) = self.shared.slot().request.take() else {
             return false;
         };
-        let keys = self.matching(&request);
+        let hits = self.matching(&request);
         self.shared.slot().answer(Answer {
             seq: request.seq,
             matched: Matched {
                 query: request.query,
-                keys,
+                hits,
             },
         });
         true
     }
 
-    fn matching(&mut self, request: &Request) -> Result<HashSet<SessionKey>, DataError> {
+    fn matching(&mut self, request: &Request) -> Result<Hits, DataError> {
         let index = match &mut self.index {
             Some(index) => index,
             None => self.index.insert(Index::reading(&self.path)?),
@@ -188,7 +199,7 @@ impl Matcher {
         index: &Index,
         query: &Query,
         among: &Arc<HashSet<SessionKey>>,
-    ) -> Result<HashSet<SessionKey>, DataError> {
+    ) -> Result<Hits, DataError> {
         let candidates = match self.last.take() {
             // The same allocation is the same sessions: a new snapshot
             // brings a new set, and this one is kept alive by `last`.
@@ -203,7 +214,14 @@ impl Matcher {
             among: Arc::clone(among),
             matched: matched.clone(),
         });
-        Ok(matched)
+        let quoted = match query.sentence() {
+            Some(sentence) => index.quoting(&sentence, &matched)?,
+            None => HashSet::new(),
+        };
+        Ok(Hits {
+            keys: matched,
+            quoted,
+        })
     }
 }
 

@@ -13,13 +13,15 @@
 //! location list. It also owns where a finished token goes in the query.
 
 mod locations;
+mod rank;
 
 use std::borrow::Borrow;
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
 
-use crate::{Availability, LeftOut, Listed, Location, Place, RecordedGit, Settings};
+use crate::{Availability, LeftOut, Listed, Location, Place, RecordedGit, SessionKey, Settings};
 
 pub use locations::{LocationRow, LocationRowKind};
 
@@ -284,6 +286,34 @@ impl Query {
                 .then_with(|| a.session.id.cmp(&b.session.id))
         });
         left_out
+    }
+
+    /// The search words together as one word to look up in conversations,
+    /// ignoring case; `None` with fewer than two words.
+    pub(crate) fn sentence(&self) -> Option<Word> {
+        (self.words.len() > 1).then(|| Word::new(&rank::sentence(&self.words)))
+    }
+
+    /// Puts the sessions that match the search words best first, keeping
+    /// the order `select` left among equals and orphaned sessions last when
+    /// the settings ask. `quoted` are those whose conversation holds the
+    /// `sentence`. Without search words the order stays.
+    pub(crate) fn rank<L: Borrow<Listed>>(&self, sessions: &mut [L], quoted: &HashSet<SessionKey>) {
+        if self.words.is_empty() {
+            return;
+        }
+        sessions.sort_by_cached_key(|listed| {
+            let listed = listed.borrow();
+            let session = &listed.session;
+            let orphaned = self.settings.orphans_last && State::Orphaned.of(listed);
+            let rank = rank::rank(
+                &self.words,
+                &session.title,
+                session.recap.as_deref(),
+                quoted.contains(&SessionKey::of(session)),
+            );
+            (orphaned, rank)
+        });
     }
 }
 

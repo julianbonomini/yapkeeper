@@ -27,7 +27,7 @@ mod searcher;
 mod settings;
 
 use prefs::Choice;
-use searcher::{Matched, Matcher, Searcher};
+use searcher::{Hits, Matched, Matcher, Searcher};
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -264,8 +264,10 @@ pub fn list(roots: &Roots, data: &DataDir) -> Result<Listing, DataError> {
 /// Brings the index up to date as `list` does, then returns the sessions
 /// that match every token of `query`. Temp sessions are left out unless
 /// the query has a non-negated `is:temp`, and hidden ones unless it has
-/// `is:hidden`. Orphaned sessions come after the rest, each group most
-/// recent `last_active` first, ties by provider then id. The other fields
+/// `is:hidden`. Orphaned sessions come after the rest. Each group has the
+/// best matches of the search words first (the words together in the title
+/// or recap, then most of them there, then together in the conversation),
+/// equals most recent `last_active` first, ties by provider then id. The other fields
 /// are as `list` gives them. Fails only as `list` does.
 pub fn search(roots: &Roots, data: &DataDir, query: &Query) -> Result<Listing, DataError> {
     listing(&Catalog::open(roots, data)?, query)
@@ -461,11 +463,11 @@ impl Catalog {
     /// the person types on, costs no more than narrowing what that one
     /// found. Fails only when the index can no longer be read.
     pub fn search(&self, query: &Query) -> Result<Found, DataError> {
-        let matched = self
+        let hits = self
             .matcher
             .borrow_mut()
             .matching(&self.index, query, &self.keys)?;
-        Ok(self.found(query.clone(), &matched))
+        Ok(self.found(query.clone(), &hits))
     }
 
     /// Asks for the sessions matching `query`, as `search` finds them. A
@@ -489,8 +491,8 @@ impl Catalog {
     /// now; a session added since the ask is missing until an ask after it
     /// is answered.
     pub(crate) fn answer(&mut self) -> Option<Result<Found, DataError>> {
-        let Matched { query, keys } = self.searcher.as_mut()?.take()?;
-        Some(keys.map(|keys| self.found(query, &keys)))
+        let Matched { query, hits } = self.searcher.as_mut()?.take()?;
+        Some(hits.map(|hits| self.found(query, &hits)))
     }
 
     /// Whether the results for the last ask are still to come.
@@ -498,16 +500,17 @@ impl Catalog {
         self.searcher.as_ref().is_some_and(Searcher::searching)
     }
 
-    /// The sessions among `matched` that `query`'s filters and defaults
-    /// keep, in `search`'s order.
-    fn found(&self, query: Query, matched: &HashSet<SessionKey>) -> Found {
+    /// The sessions among `hits` that `query`'s filters and defaults keep,
+    /// in `search`'s order.
+    fn found(&self, query: Query, hits: &Hits) -> Found {
         let mut sessions: Vec<Rc<Listed>> = self
             .sessions
             .iter()
-            .filter(|listed| matched.contains(&SessionKey::of(&listed.session)))
+            .filter(|listed| hits.keys.contains(&SessionKey::of(&listed.session)))
             .cloned()
             .collect();
         let left_out = query.select(&mut sessions);
+        query.rank(&mut sessions, &hits.quoted);
         Found {
             query,
             sessions,

@@ -2019,7 +2019,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "yapkeeper"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "jiff",
@@ -2037,7 +2037,7 @@ dependencies = [
 
 [[package]]
 name = "yapkeeper-bench"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "jiff",
@@ -2049,7 +2049,7 @@ dependencies = [
 
 [[package]]
 name = "yapkeeper-claude"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -2058,7 +2058,7 @@ dependencies = [
 
 [[package]]
 name = "yapkeeper-codex"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -2067,7 +2067,7 @@ dependencies = [
 
 [[package]]
 name = "yapkeeper-model"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "jiff",
  "serde",
@@ -2076,7 +2076,7 @@ dependencies = [
 
 [[package]]
 name = "yapkeeper-pi"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "jiff",
  "serde_json",

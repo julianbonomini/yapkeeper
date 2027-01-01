@@ -4,10 +4,14 @@
 //! refresh rule (which history files are opened, and from which byte),
 //! applied in small committed batches, safe beside another writer,
 //! keeps each file's digest as text it never looks inside, and hides how
-//! text is found fast: full-text tables, the trigram limit, the stored folds
-//! that words too short for it are matched in, and which rows count as
+//! text is found fast: said text held in memory, or, when tool-level text is
+//! searched too, the full-text tables, the trigram limit and the stored folds
+//! that words too short for it are matched in; and which rows count as
 //! tool-level.
 
+mod said;
+
+use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
@@ -30,6 +34,7 @@ use yapkeeper_model::{
     Session, SourceDigest, Spent, assemble,
 };
 
+use self::said::Said;
 use crate::query::{self, Query, Word};
 use crate::{BUSY_TIMEOUT, Cause, DataError, DataFile, SessionKey};
 
@@ -92,8 +97,9 @@ CREATE INDEX IF NOT EXISTS threads_by_session ON threads (provider, session_id);
 -- Each read of a source also stores its messages, each ended by a newline,
 -- which no search word can span, as up to three documents: what the
 -- person and the assistant said ('said', folded by query::fold, and
--- 'said as typed'), and the tool-level text ('tool', folded). Words
--- too short for the trigram tables are matched in these with instr.
+-- 'said as typed'), and the tool-level text ('tool', folded). Without
+-- tool-level text, the said ones are searched in memory. With it, words
+-- too short for the trigram tables are matched in all three with instr.
 CREATE TABLE IF NOT EXISTS documents (
     id INTEGER PRIMARY KEY,
     source_path BLOB NOT NULL,
@@ -149,6 +155,7 @@ const IN_PLAY: &str = "SELECT value ->> 0, value ->> 1 FROM json_each(?1)";
 pub(crate) struct Index {
     connection: Connection,
     path: PathBuf,
+    said: RefCell<Said>,
 }
 
 /// Every session in the index as of one read, in no particular order.
@@ -177,6 +184,7 @@ impl Index {
             Ok(connection) => Ok(Index {
                 connection,
                 path: path.to_path_buf(),
+                said: RefCell::default(),
             }),
             Err(source) => Err(DataError {
                 path: path.to_path_buf(),
@@ -200,7 +208,16 @@ impl Index {
         query: &Query,
         candidates: HashSet<SessionKey>,
     ) -> Result<HashSet<SessionKey>, DataError> {
-        narrow(&self.connection, query, candidates).map_err(|source| self.error(source))
+        narrow(&self.connection, &self.said, query, candidates).map_err(|source| self.error(source))
+    }
+
+    /// Reads the said text into memory now, so the next `matching` without
+    /// tool-level text doesn't wait for it. Fails as `matching` does.
+    pub(crate) fn load(&self) -> Result<(), DataError> {
+        self.said
+            .borrow_mut()
+            .load(&self.connection)
+            .map_err(|source| self.error(source))
     }
 
     /// What the person and the assistant said in `session`'s own thread,
@@ -270,18 +287,28 @@ fn conversation(connection: &Connection, session: &SessionKey) -> Result<Vec<Mes
 /// `Index::matching` before its error names the index.
 fn narrow(
     connection: &Connection,
+    said: &RefCell<Said>,
     query: &Query,
     mut candidates: HashSet<SessionKey>,
 ) -> Result<HashSet<SessionKey>, Cause> {
+    let mut said = said.borrow_mut();
+    let searches_words = !query.words().is_empty() || !query.excluded_words().is_empty();
+    if searches_words && !query.tools() {
+        said.load(connection)?;
+    }
+    let matching = |word: &Word, candidates: &HashSet<SessionKey>| match query.tools() {
+        true => sessions_matching(connection, word, candidates),
+        false => Ok(said.matching(word, candidates)),
+    };
     let mut words: Vec<_> = query.words().iter().collect();
     // A longer word tends to be rarer, so fewer sessions are left for the rest.
     words.sort_by_key(|word| Reverse(word.key().chars().count()));
     for word in words {
-        let matched = sessions_matching(connection, word, query.tools(), &candidates)?;
+        let matched = matching(word, &candidates)?;
         candidates.retain(|key| matched.contains(key));
     }
     for word in query.excluded_words() {
-        let matched = sessions_matching(connection, word, query.tools(), &candidates)?;
+        let matched = matching(word, &candidates)?;
         candidates.retain(|key| !matched.contains(key));
     }
     Ok(candidates)
@@ -879,13 +906,12 @@ fn key_from_row(row: &rusqlite::Row) -> rusqlite::Result<SessionKey> {
     })
 }
 
-/// Which of `candidates` match `word` in their title, recap or a message in
-/// scope: tool-level text and subagents' threads count only with `tools`.
+/// Which of `candidates` match `word` in their title, recap or any message,
+/// tool-level text and subagents' threads included.
 /// Only the rows of `candidates` are read, so none are when it is empty.
 fn sessions_matching(
     connection: &Connection,
     word: &Word,
-    tools: bool,
     candidates: &HashSet<SessionKey>,
 ) -> Result<HashSet<SessionKey>, Cause> {
     if candidates.is_empty() {
@@ -899,8 +925,8 @@ fn sessions_matching(
     // Trigram rows hold three-character sequences, so a shorter word
     // can't be looked up in them.
     match word.key().chars().count() >= 3 {
-        true => by_trigrams(connection, word, tools, &in_play),
-        false => by_documents(connection, word, tools, &in_play),
+        true => by_trigrams(connection, word, &in_play),
+        false => by_documents(connection, word, &in_play),
     }
 }
 
@@ -909,13 +935,8 @@ fn sessions_matching(
 fn by_trigrams(
     connection: &Connection,
     word: &Word,
-    tools: bool,
     in_play: &str,
 ) -> Result<HashSet<SessionKey>, Cause> {
-    let scope = match tools {
-        true => "true".to_string(),
-        false => format!("{SAID} AND {OWN_THREAD}"),
-    };
     let mut matched = HashSet::new();
     let mut statement = connection.prepare(&format!(
         "SELECT sessions.provider, sessions.id, sessions.title, sessions.recap
@@ -942,7 +963,7 @@ fn by_trigrams(
         JOIN sources ON sources.path = messages.source_path
         JOIN threads ON threads.provider = sources.provider
             AND threads.thread = sources.thread
-        WHERE {scope} AND (+threads.provider, +threads.session_id) IN ({IN_PLAY})
+        WHERE (+threads.provider, +threads.session_id) IN ({IN_PLAY})
             AND message_text MATCH {PHRASE}"
     ))?;
     let mut rows = statement.query(params![in_play, word.key()])?;
@@ -960,7 +981,6 @@ fn by_trigrams(
 fn by_documents(
     connection: &Connection,
     word: &Word,
-    tools: bool,
     in_play: &str,
 ) -> Result<HashSet<SessionKey>, Cause> {
     let typed = word.as_typed();
@@ -981,20 +1001,13 @@ fn by_documents(
     for session in statement.query_map(bound.as_slice(), key_from_row)? {
         matched.insert(session?);
     }
-    let documents_in_scope = match (typed, tools) {
-        (None, false) => format!(
-            "{OWN_THREAD} AND documents.kind = 'said' AND instr(documents.text, :needle) > 0"
-        ),
-        (Some(_), false) => format!(
-            "{OWN_THREAD} AND documents.kind = 'said as typed'
-                AND instr(documents.text, :needle) > 0"
-        ),
-        (None, true) => "documents.kind IN ('said', 'tool')
+    let documents_in_scope = match typed {
+        None => "documents.kind IN ('said', 'tool')
             AND instr(documents.text, :needle) > 0"
             .to_string(),
         // Tool-level text isn't stored as typed, so its folded document picks
         // the sources that may hold the word, and their messages decide.
-        (Some(_), true) => {
+        Some(_) => {
             bound.push((":key", &key));
             format!(
                 "(documents.kind = 'said as typed' AND instr(documents.text, :needle) > 0)

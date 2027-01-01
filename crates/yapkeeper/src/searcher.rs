@@ -40,6 +40,7 @@ impl Searcher {
         // Never joined: quitting and resuming don't wait for a search, and a
         // search only reads.
         thread::spawn(move || {
+            stepper.load();
             while stepper.shared.wait_for_request() {
                 stepper.step();
             }
@@ -122,6 +123,15 @@ impl SearchStepper {
             path,
             index: None,
             matcher: Matcher::default(),
+        }
+    }
+
+    /// Opens the index and reads its said text ahead of the first search. A
+    /// failure is left for that search to meet and report.
+    fn load(&mut self) {
+        if let Ok(index) = Index::reading(&self.path) {
+            let _ = index.load();
+            self.index = Some(index);
         }
     }
 

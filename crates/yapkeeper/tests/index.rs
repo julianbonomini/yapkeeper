@@ -615,3 +615,25 @@ fn dropping_an_indexer_mid_pass_returns_at_once_and_leaves_the_index_consistent(
     assert_eq!(everything(&listing), everything(&rebuilt));
     assert_eq!(listing.sessions.len(), 300);
 }
+
+#[test]
+fn an_open_catalog_searches_the_text_as_last_committed() {
+    let histories = Histories::new();
+    let id = "aaaaaaaa-0000-4000-8000-000000000120";
+    let path = histories.claude_session(id, "A synthetic prompt", "/synthetic/one");
+    histories.list();
+    let catalog = Catalog::cached(&histories.roots(), &histories.data()).unwrap();
+    let found = |word: &str| catalog.search(&catalog.parse(word)).unwrap().sessions.len();
+    // No word repeats one that found nothing: a catalog narrows from that.
+    assert_eq!(found("synthetic"), 1);
+
+    append(&path, &claude_prompt("Appended later", "/synthetic/one"));
+    histories.list();
+    assert_eq!(found("Appended"), 1);
+    assert_eq!(found("later"), 1);
+
+    fs::write(&path, claude_prompt("Rewritten", "/synthetic/one")).unwrap();
+    histories.list();
+    assert_eq!(found("later"), 0);
+    assert_eq!(found("rewritten"), 1);
+}
